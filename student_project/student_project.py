@@ -1,14 +1,10 @@
 # student_project/student_project.py
-"""
-Student starter (broken by design) for CS4100/5100 Phase 1.
-This file is intentionally TODO-heavy. Students must implement the functions
-below to pass the tests.
-
-Design goals:
-- Clear error messages (NotImplementedError) instead of silent wrong types.
-- Helpful guidance in docstrings about expected behavior.
-- Safe to import (no heavy compute at import time).
-"""
+# CS4100 Final Project, Phase 1 - Student Success Prediction
+#
+# Predicts at_risk = 1 if G3 < 10 else 0. Two models:
+# a sklearn gradient boosting pipeline, and a random forest I wrote
+# from scratch (decision trees trained on bootstrap samples, then a
+# majority vote across the trees).
 
 from pathlib import Path
 import os
@@ -16,33 +12,38 @@ import pandas as pd
 import numpy as np
 from collections import Counter
 
+# repo root, so the csv paths work no matter where this gets run from
+ROOT = Path(__file__).parents[1]
+
+# never give these to the models: G3 is the label, and G1/G2 basically give it away
+GRADE_COLS = ["G1", "G2", "G3"]
+
+
 # -------------------------
 # Section A: Data Loading
 # -------------------------
 def load_data(path=None):
     """
-    Load the student dataset.
-
-    Behavior expected by autograder / tests:
-    - If path is None:
-        prefer "student-mat-mini.csv" in repo root (fast), else
-        prefer "datasets/student-mat-mini.csv", else
-        fall back to "datasets/student-mat.csv" or "student-mat.csv".
-    - Return: pandas.DataFrame
-
-    NOTE TO STUDENTS: Implement this to read CSV using the correct separator
-    (UCI full dataset uses ';'). If you don't have the full dataset locally,
-    run the provided generator script to create the mini CSV.
-
-    Currently this function is left as a TODO for you to implement.
+    Load the student dataset and return a pandas DataFrame.
+    If path is None, use the first of these that exists:
+    student-mat-mini.csv, datasets/student-mat-mini.csv,
+    datasets/student-mat.csv, student-mat.csv
     """
-    # Helpful explicit error rather than returning None
-    # Students should implement the loading logic described above.
-    raise NotImplementedError(
-        "load_data() is not implemented. Please load 'student-mat-mini.csv' (repo root) "
-        "or 'datasets/student-mat-mini.csv' and return a pandas DataFrame. "
-        "See scripts/generate_mini_dataset.py for generating the mini CSV."
-    )
+    if path is None:
+        candidates = [ROOT / "student-mat-mini.csv",
+                      ROOT / "datasets" / "student-mat-mini.csv",
+                      ROOT / "datasets" / "student-mat.csv",
+                      ROOT / "student-mat.csv"]
+        for c in candidates:
+            if c.exists():
+                path = c
+                break
+
+    # the full UCI file uses ';' but the mini file uses ',', so check the first line
+    with open(path) as f:
+        header = f.readline()
+    sep = ";" if ";" in header else ","
+    return pd.read_csv(path, sep=sep)
 
 
 # -------------------------
@@ -50,96 +51,180 @@ def load_data(path=None):
 # -------------------------
 def summary_stats():
     """
-    Return a dictionary of summary statistics, e.g.:
-        {"mean_G3": ..., "median_absences": ...}
-
-    TODO: implement using load_data().
+    Return {"mean_G3": ..., "median_absences": ...}
     """
-    raise NotImplementedError("summary_stats() not implemented. Compute mean_G3 and median_absences.")
+    df = load_data()
+    return {"mean_G3": df["G3"].mean(), "median_absences": df["absences"].median()}
 
 
 def compute_correlations():
     """
-    Compute and return a pandas DataFrame of correlations (df.corr()) for numeric columns.
-
-    TODO: implement using load_data().
+    Return the correlations between the numeric columns.
     """
-    raise NotImplementedError("compute_correlations() not implemented. Return df.corr(numeric_only=True).")
+    df = load_data()
+    return df.corr(numeric_only=True)
 
 
 def preprocess_data(df):
     """
-    Preprocess the provided DataFrame and return a processed DataFrame ready for modeling.
-
-    Expected contract (must meet autograder checks):
-    - Create target column 'at_risk' as: (df['G3'] < 10).astype(int)
-    - Drop grade columns (G1, G2, G3) from the feature matrix to avoid leakage
-    - Encode categorical variables (one-hot or similar) so NO object dtypes remain
-    - Impute missing values
-    - Scale numeric columns to [0,1] range
-    - Return a pandas DataFrame that includes 'at_risk' and only numeric columns otherwise
-
-    NOTE: Tests assert target is exactly (G3 < 10) and will fail if you change it.
+    Return the features (no grades, no object columns, everything in [0,1])
+    plus the 'at_risk' column.
     """
-    raise NotImplementedError("preprocess_data(df) not implemented. See docstring for expected contract.")
+    # make the label first, straight from G3, before anything else touches the data
+    y = (df["G3"] < 10).astype(int)
+
+    # drop the grades, plus the at_risk column the mini csv already comes with
+    dropCols = []
+    for c in GRADE_COLS + ["at_risk"]:
+        if c in df.columns:
+            dropCols.append(c)
+    X = df.drop(columns=dropCols)
+
+    # fill in missing values instead of dropping rows, so at_risk still lines up
+    # with the original rows (most common value for text, median for numbers)
+    for c in X.columns:
+        if X[c].isnull().sum() > 0:
+            if X[c].dtype == "O":
+                X[c] = X[c].fillna(X[c].mode()[0])
+            else:
+                X[c] = X[c].fillna(X[c].median())
+
+    # one-hot encode the text columns (school, sex, Mjob, ...)
+    textCols = list(X.select_dtypes(include=["object"]).columns)
+    X = pd.get_dummies(X, columns=textCols)
+    X = X.astype(float)
+
+    # min-max scale every column: (x - min) / (max - min)
+    for c in X.columns:
+        mn = X[c].min()
+        mx = X[c].max()
+        if mx == mn:
+            # every row has the same value, so just make it 0
+            X[c] = 0.0
+        else:
+            X[c] = (X[c] - mn) / (mx - mn)
+
+    X["at_risk"] = y.values
+    return X
 
 
 # -------------------------
-# Section B: Gradient Boosting Pipeline (Broken starter)
+# Section B: Gradient Boosting Pipeline
 # -------------------------
 def train_gb_pipeline(X_train=None, y_train=None):
     """
-    Build and fit a sklearn Pipeline that includes:
-      ("preprocessor", ColumnTransformer(...)) and ("classifier", GradientBoostingClassifier)
-
-    - Must return a fitted sklearn-like pipeline with .predict() and preferably .predict_proba()
-    - Tests expect a named step "preprocessor" to exist (if you return a Pipeline)
-
-    TODO: implement. The starter returns an unfitted pipeline / raises if sklearn is missing.
+    Fit and return Pipeline([("preprocessor", ...), ("classifier", GradientBoostingClassifier)])
     """
-    try:
-        from sklearn.pipeline import Pipeline
-        from sklearn.ensemble import GradientBoostingClassifier
-    except Exception:
-        raise NotImplementedError("sklearn not available in the environment; install dependencies.")
+    from sklearn.pipeline import Pipeline
+    from sklearn.compose import ColumnTransformer
+    from sklearn.preprocessing import MinMaxScaler
+    from sklearn.ensemble import GradientBoostingClassifier
 
-    # Intentionally bare-bones pipeline (not fitted) so students must build preprocessor + fit
-    model = Pipeline([("classifier", GradientBoostingClassifier())])
-    # The correct implementation should construct and include a named "preprocessor"
-    # and call model.fit(X_train, y_train) before returning.
-    raise NotImplementedError(
-        "train_gb_pipeline() not implemented. Build a pipeline with a 'preprocessor' step and fit it."
-    )
+    # the data is already numeric, so the preprocessor just scales every column.
+    # it gets fit on the training rows only, so nothing leaks from validation
+    preprocessor = ColumnTransformer([("scale", MinMaxScaler(), list(X_train.columns))])
+
+    model = Pipeline([("preprocessor", preprocessor),
+                      ("classifier", GradientBoostingClassifier(random_state=42))])
+    model.fit(X_train, y_train)
+    return model
 
 
 # -------------------------
-# Section C: Random Forest (From Scratch) skeleton
+# Section C: Random Forest (From Scratch)
 # -------------------------
+def gini(y):
+    # gini impurity = 1 - sum over classes of p^2
+    # labels are only 0 or 1, so that's 1 - p0^2 - p1^2
+    if len(y) == 0:
+        return 0.0
+    p1 = np.mean(y)
+    p0 = 1 - p1
+    return 1.0 - p0 ** 2 - p1 ** 2
+
+
+def majority(y):
+    # most common label, a tie goes to 0 (not at risk)
+    counts = Counter(y)
+    if counts[1] > counts[0]:
+        return 1
+    return 0
+
+
 class DecisionTree:
     def __init__(self, max_depth=None):
         """
-        Simple DecisionTree skeleton. Students may implement any reasonable tree
-        representation (tuple/dict/class with 'predict' method).
+        self.tree is nested dicts:
+            leaf:  {"leaf": True, "label": 0 or 1}
+            split: {"leaf": False, "feature": j, "threshold": t, "left": ..., "right": ...}
+        rows with x[j] <= t go left, the rest go right.
         """
         self.max_depth = max_depth
         self.tree = None
 
+    def best_split(self, X, y):
+        # try every (feature, threshold) and keep the one with the lowest weighted gini
+        n, d = X.shape
+
+        # a split has to beat the gini we already have, otherwise it's pointless
+        bestGini = gini(y)
+        bestFeature = None
+        bestThreshold = None
+        for j in range(d):
+            # sorted values of this feature, try a threshold halfway between each pair of neighbors
+            values = np.unique(X[:, j])
+            for k in range(len(values) - 1):
+                t = (values[k] + values[k + 1]) / 2
+                left = y[X[:, j] <= t]
+                right = y[X[:, j] > t]
+                # weighted by how many rows end up on each side
+                g = (len(left) * gini(left) + len(right) * gini(right)) / n
+                if g < bestGini:
+                    bestGini = g
+                    bestFeature = j
+                    bestThreshold = t
+        return bestFeature, bestThreshold
+
+    def build(self, X, y, depth):
+        # stop if every row has the same label or we hit max_depth
+        if len(np.unique(y)) == 1 or depth == self.max_depth:
+            return {"leaf": True, "label": majority(y)}
+
+        feature, threshold = self.best_split(X, y)
+        # no split made it any purer
+        if feature is None:
+            return {"leaf": True, "label": majority(y)}
+
+        goLeft = X[:, feature] <= threshold
+        return {"leaf": False,
+                "feature": feature,
+                "threshold": threshold,
+                "left": self.build(X[goLeft], y[goLeft], depth + 1),
+                "right": self.build(X[~goLeft], y[~goLeft], depth + 1)}
+
     def fit(self, X, y):
-        """Student: implement recursive split building and store in self.tree"""
-        raise NotImplementedError("DecisionTree.fit not implemented (student task)")
+        self.tree = self.build(np.array(X), np.array(y), 0)
 
     def predict(self, X):
-        """Student: implement prediction traversal using self.tree"""
-        raise NotImplementedError("DecisionTree.predict not implemented (student task)")
+        preds = []
+        for x in np.array(X):
+            # walk down from the root until we hit a leaf
+            node = self.tree
+            while not node["leaf"]:
+                if x[node["feature"]] <= node["threshold"]:
+                    node = node["left"]
+                else:
+                    node = node["right"]
+            preds.append(node["label"])
+        return np.array(preds)
 
 
 class RandomForest:
     def __init__(self, n_estimators=10, max_depth=None, sample_size=None, random_state=42):
         """
-        RandomForest skeleton (bagging). Students must implement fit/predict.
-        The autograder expects:
-         - fit(X, y): populates self.trees (list of DecisionTree instances)
-         - predict(X): returns a list/array of labels (same length as X)
+        Bagging over DecisionTrees.
+        fit(X, y) trains each tree on a bootstrap sample and stores it in self.trees,
+        predict(X) does a majority vote across the trees.
         """
         self.n_estimators = int(n_estimators)
         self.max_depth = max_depth
@@ -148,9 +233,79 @@ class RandomForest:
         self.trees = []
 
     def fit(self, X, y):
-        """Student: implement bagging + DecisionTree training"""
-        raise NotImplementedError("RandomForest.fit not implemented (student task)")
+        X = np.array(X)
+        y = np.array(y)
+        n = len(X)
+
+        # fixed seed so the forest is the same every run
+        np.random.seed(self.random_state)
+
+        size = self.sample_size if self.sample_size is not None else n
+
+        self.trees = []
+        for i in range(self.n_estimators):
+            # bootstrap sample: pick size rows with replacement, so every tree
+            # sees a slightly different dataset and they don't all come out the same
+            rows = np.random.randint(0, n, size)
+            tree = DecisionTree(self.max_depth)
+            tree.fit(X[rows], y[rows])
+            self.trees.append(tree)
+
+    def votes(self, X):
+        # votes[i][r] = tree i's prediction for row r
+        votes = []
+        for tree in self.trees:
+            votes.append(tree.predict(X))
+        return np.array(votes)
 
     def predict(self, X):
-        """Student: implement majority-vote across self.trees"""
-        raise NotImplementedError("RandomForest.predict not implemented (student task)")
+        votes = self.votes(X)
+        preds = []
+        for r in range(votes.shape[1]):
+            counts = Counter(votes[:, r])
+            # more trees said at risk than not, a tie goes to 0
+            if counts[1] > counts[0]:
+                preds.append(1)
+            else:
+                preds.append(0)
+        return np.array(preds)
+
+    def predict_proba(self, X):
+        # P(at_risk) = fraction of trees that voted 1, needed for ROC-AUC
+        votes = self.votes(X)
+        probs = []
+        for r in range(votes.shape[1]):
+            p1 = np.mean(votes[:, r])
+            probs.append([1 - p1, p1])
+        return np.array(probs)
+
+
+if __name__ == "__main__":
+    from sklearn.model_selection import train_test_split
+    from sklearn.dummy import DummyClassifier
+    from sklearn.metrics import f1_score, roc_auc_score
+
+    df = load_data()
+    proc = preprocess_data(df)
+    X = proc.drop(columns=["at_risk"])
+    y = proc["at_risk"]
+    print("shape:", X.shape, "at_risk rate:", round(y.mean(), 3))
+
+    # stratified split with a fixed seed, everything below is on validation, not training
+    Xtr, Xte, ytr, yte = train_test_split(X, y, test_size=0.3, random_state=42, stratify=y)
+
+    # ---------------- dummy baseline (always predicts the majority class) ---------------- #
+    dummy = DummyClassifier(strategy="most_frequent")
+    dummy.fit(Xtr, ytr)
+    print("dummy F1:", round(f1_score(yte, dummy.predict(Xte), zero_division=0), 3))
+
+    # ---------------- gradient boosting ---------------- #
+    gb = train_gb_pipeline(Xtr, ytr)
+    print("GB    F1:", round(f1_score(yte, gb.predict(Xte), zero_division=0), 3),
+          "AUC:", round(roc_auc_score(yte, gb.predict_proba(Xte)[:, 1]), 3))
+
+    # ---------------- random forest (from scratch) ---------------- #
+    rf = RandomForest(n_estimators=25, max_depth=5, random_state=42)
+    rf.fit(Xtr.values, ytr.values)
+    print("RF    F1:", round(f1_score(yte, rf.predict(Xte.values), zero_division=0), 3),
+          "AUC:", round(roc_auc_score(yte, rf.predict_proba(Xte.values)[:, 1]), 3))

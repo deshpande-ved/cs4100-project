@@ -134,7 +134,7 @@ def train_gb_pipeline(X_train=None, y_train=None):
 # Section C: Random Forest (From Scratch)
 # -------------------------
 def entropy(y):
-    # B(q) = -(q log2 q + (1 - q) log2 (1 - q)), q = fraction of rows that are at risk (AIMA 19.3)
+    # entropy = -(q log2 q + (1 - q) log2 (1 - q)), q = fraction of rows that are at risk
     if len(y) == 0:
         return 0.0
     q = np.mean(y)
@@ -179,8 +179,8 @@ class DecisionTree:
                 t = (values[k] + values[k + 1]) / 2
                 left = y[X[:, j] <= t]
                 right = y[X[:, j] > t]
-                # remainder = entropy of each side, weighted by how many rows end up there
-                # gain = entropy before the split - remainder
+                # entropy after the split, each side weighted by how many rows go there
+                # gain = how much the split lowered the entropy
                 remainder = (len(left) * entropy(left) + len(right) * entropy(right)) / n
                 gain = before - remainder
                 if gain > bestGain:

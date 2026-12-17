@@ -1,4 +1,4 @@
-# CS4100 Final Project (practice), Phase 2
+# CS4100 Final Project, Phase 2
 #
 # Three things added on top of phase 1, all on the full dataset (student-mat.csv):
 # (1) feature selection [1 pt]: score each feature with information gain (same

@@ -1,0 +1,295 @@
+\documentclass[11pt]{article}
+
+% ------- packages -------
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue,
+  urlcolor=blue,
+  citecolor=blue
+}
+\usepackage{enumerate}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{listings}
+\lstset{basicstyle=\ttfamily\small, frame=single, breaklines=true, language=Python, showstringspaces=false}
+
+% ------- metadata (edit these) -------
+\newcommand{\course}{CS4100 Principles of Artificial Intelligence}
+\newcommand{\assignment}{Final Project: Student Success Prediction}
+\newcommand{\deadline}{December 16\textsuperscript{th}}
+\newcommand{\studentA}{Ved}
+\newcommand{\sidA}{002363092}
+\newcommand{\emailA}{deshpande.ved1@northeastern.edu}
+% -------------------------------------
+
+
+\title{\assignment\\\large Phase 2 Report}
+\author{\studentA\ (\sidA, \texttt{\emailA})}
+\date{\course\\\normalsize Deadline: \deadline}
+
+\begin{document}
+\maketitle
+
+\section*{Collaboration \& LLM Use Disclosure}
+\begin{enumerate}[(a)]
+\item I worked alone.
+\item I used Claude to typeset my answers in LaTeX.
+\item AIMA sections 19.8.3 and 19.8.6 from the project instructions. Terms I used from them: stacking, online learning, and weighted majority. None of our lecture slides cover machine learning, so I didn't use any. The dataset and scikit-learn are cited in the bibliography at the end.
+\end{enumerate}
+
+\section{Overview}
+The goal is to flag students who are at risk of failing math, where
+\[
+  \text{at\_risk} = 1 \text{ if } G3 < 10 \text{ else } 0 .
+\]
+In phase 1 I cleaned the data (one-hot encoding, scaling everything to $[0,1]$, and dropping the grades G1, G2 and G3 so they don't give away the answer), fixed the gradient boosting (GB) pipeline, and wrote a random forest (RF) from scratch. My trees pick splits with information gain, and the forest trains each tree on a bootstrap sample and takes a majority vote.
+
+For phase 2 I worked alone, so I needed 3 scope points. I did 4:
+
+\begin{center}
+\begin{tabular}{|l|c|p{8cm}|}
+\hline
+\textbf{Extension} & \textbf{Points} & \textbf{Idea} \\
+\hline
+Feature selection & 1 & Keep only the $k$ features with the highest information gain. \\
+\hline
+Stacking (19.8.3) & 1 & Combine RF, GB and logistic regression with one more logistic regression on top. \\
+\hline
+Online learning (19.8.6) & 2 & Students show up one at a time. Combine the models with weighted majority and retrain them as new students come in. \\
+\hline
+\end{tabular}
+\end{center}
+
+\noindent Everything is in \texttt{phase2.py} and uses the full dataset (395 students, 56 features, 32.9\% at risk). The models are never tested on students they trained on. Feature selection and stacking use 5-fold cross validation done 3 times. Online learning guesses each student before seeing their label. I report F1 and AUC, and $\pm$ is how much the average could change.
+
+\subsection*{Baselines}
+These are the phase 1 models (plus logistic regression, which I use in stacking) on the full dataset with all 56 features and a cutoff of .5.
+
+\begin{center}
+\begin{tabular}{|l|c|c|}
+\hline
+\textbf{Model} & \textbf{F1} & \textbf{AUC} \\
+\hline
+RF (scratch) & $.417 \pm .021$ & $.709 \pm .012$ \\
+\hline
+GB & $.420 \pm .017$ & $.668 \pm .012$ \\
+\hline
+Logistic regression (LR) & $.357 \pm .019$ & $.662 \pm .011$ \\
+\hline
+\end{tabular}
+\end{center}
+
+\noindent Without the grades this is a hard problem, so none of the models are great.
+
+
+\section{Feature selection (1 point)}\label{sec:fs}
+
+\subsection*{What it is}
+There are 56 features and only 395 students, and most features probably don't matter. Feature selection keeps only the useful ones. I score each feature the same way my phase 1 tree scores a split, with information gain:
+\[
+  \text{entropy}(q) = -\big(q \log_2 q + (1-q)\log_2(1-q)\big), \qquad
+  \text{gain} = \text{entropy before} - \text{weighted entropy after}
+\]
+where $q$ is the fraction of at risk students. A feature's score is its best gain from one split, and I keep the top $k$.
+
+\subsection*{How I did it}
+The ranking only looks at the training students. Otherwise the test students would affect which features get picked.
+
+\begin{lstlisting}
+# inside cross_validate, for each fold
+keep = rank_features(Xtr, ytr)[:k]   # training students only
+model = MODELS[name](Xtr[:, keep], ytr)
+p = prob(model, Xte[:, keep])
+\end{lstlisting}
+
+\noindent The top features are \texttt{failures} (gain .073), \texttt{goout} (.027), \texttt{age} (.018), \texttt{higher} (.017) and \texttt{absences} (.016). \texttt{failures} is way ahead of the rest.
+
+\subsection*{Results}
+\begin{center}
+\begin{tabular}{|c|cc|cc|cc|}
+\hline
+ & \multicolumn{2}{c|}{\textbf{RF}} & \multicolumn{2}{c|}{\textbf{GB}} & \multicolumn{2}{c|}{\textbf{LR}} \\
+$k$ & F1 & AUC & F1 & AUC & F1 & AUC \\
+\hline
+5 & .409 & .670 & .441 & .642 & .368 & \textbf{.683} \\
+10 & .415 & .674 & \textbf{.456} & .646 & .346 & .651 \\
+20 & .387 & .697 & .436 & .648 & .327 & .641 \\
+30 & .398 & .705 & .404 & .643 & .322 & .643 \\
+all 56 & .417 & .709 & .420 & .668 & .357 & .662 \\
+\hline
+\end{tabular}
+\end{center}
+
+\subsection*{Analysis}
+This one only partly worked. LR got better with the top 5 features (AUC .662 to .683). GB got a better F1 with the top 10, but its AUC went down. RF didn't get better, but it did about the same with 30 features, since a tree already picks its own features when it splits.
+
+\medskip
+\noindent My first run used one 5-fold split and made RF look better with fewer features. When I repeated it 3 times that went away, so it was just a lucky split.
+
+
+\section{Stacking (1 point)}\label{sec:stacking}
+
+\subsection*{What it is}
+Stacking (section 19.8.3) trains a few models and then one more model on their predictions, so it learns which ones to trust. I use my RF, the GB from phase 1, and logistic regression, with another logistic regression on top.
+
+\subsection*{How I did it}
+The top model has to learn from guesses on students the other models didn't train on. Otherwise it would trust whichever one memorized the most. So I split the training students into 5 groups again and get each model's guess for each group:
+
+\begin{lstlisting}
+for trainRows, valRows in inner.split(X, y):
+    for m in range(len(names)):
+        model = MODELS[names[m]](X[trainRows], y[trainRows])
+        guesses[valRows, m] = prob(model, X[valRows])
+
+top = LogisticRegression(class_weight="balanced")
+top.fit(guesses, y)
+\end{lstlisting}
+
+\noindent My first version used a normal logistic regression on top, and its F1 was worse than RF alone (about .36 vs.\ .42). It only flagged 14\% of the students when a third are at risk, so it missed most of them. \texttt{class\_weight="balanced"} makes missing an at risk student count for more. That flags more students, so I also compared the single models at a lower cutoff (.33).
+
+\subsection*{Results}
+\begin{center}
+\begin{tabular}{|l|c|c|}
+\hline
+\textbf{Model} & \textbf{F1} & \textbf{AUC} \\
+\hline
+RF alone (cutoff .33) & $.490 \pm .018$ & $.709 \pm .012$ \\
+\hline
+GB alone (cutoff .33) & $.488 \pm .016$ & $.668 \pm .012$ \\
+\hline
+LR alone (cutoff .33) & $.493 \pm .012$ & $.662 \pm .011$ \\
+\hline
+\textbf{Stacked} & $\mathbf{.530 \pm .017}$ & $.708 \pm .010$ \\
+\hline
+\end{tabular}
+\end{center}
+
+\subsection*{Analysis}
+Stacking got the best F1 (.530), about .04 above the best single model and bigger than the $\pm$. Its AUC is the same as RF. The top model's weights are 1.74 for RF, .31 for GB and 1.19 for LR. So it mostly uses RF and LR and barely uses GB, probably because GB is a lot like RF.
+
+
+\section{Online learning (2 points)}\label{sec:online}
+
+\subsection*{What it is}
+In online learning (section 19.8.6) the data shows up over time. I start with 50 students, and the other 345 show up one at a time. Each one gets a guess before I see their label. I combine RF, GB and LR with \textbf{weighted majority}. Each model starts with weight 1, the guess is a weighted vote, and a model that gets one wrong has its weight multiplied by $\beta = .5$:
+\[
+  w_i \leftarrow
+  \begin{cases}
+    \beta \, w_i & \text{if model } i \text{ was wrong} \\
+    w_i & \text{otherwise}
+  \end{cases}
+\]
+Every 25 students, I also retrain all the models on everyone so far.
+
+\subsection*{How I did it}
+\begin{lstlisting}
+votes = {0: 0.0, 1: 0.0}
+for name in names:
+    guess = int(prob(current[name], x)[0] > 0.5)
+    votes[guess] += weights[name]
+preds["WM"].append(1 if votes[1] > votes[0] else 0)
+
+# now we find out the label
+for name in names:
+    if preds[name + " retrained"][-1] != y[r]:
+        weights[name] *= beta
+\end{lstlisting}
+
+\noindent I also kept a ``frozen'' copy of each model that only trains on the first 50 students. I tried two orders: random (average of 5), and the file order, which is all GP students and then all MS students.
+
+\subsection*{Results}
+\begin{center}
+\begin{tabular}{|l|cc|cc|}
+\hline
+ & \multicolumn{2}{c|}{\textbf{Random order (avg of 5)}} & \multicolumn{2}{c|}{\textbf{File order (GP then MS)}} \\
+\textbf{Model} & Mistakes / 345 & F1 & Mistakes / 345 & F1 \\
+\hline
+RF frozen & 111.4 & .327 & 165 & .492 \\
+RF retrained & 103.2 & .402 & 121 & .373 \\
+\hline
+GB frozen & 120.8 & .401 & 174 & .479 \\
+GB retrained & 114.6 & .415 & 136 & .409 \\
+\hline
+LR frozen & 125.2 & .318 & 133 & .194 \\
+LR retrained & 115.4 & .374 & 122 & .344 \\
+\hline
+\textbf{Weighted majority} & 105.8 & .408 & 124 & .367 \\
+\hline
+Always guess ``not at risk'' & 113.4 & .000 & 119 & .000 \\
+\hline
+\end{tabular}
+\end{center}
+
+\subsection*{Analysis}
+In random order, retraining helped every model. Each made 6 to 10 fewer mistakes and got a higher F1. Weighted majority ended up giving RF almost all the weight, so it did close to the best model (105.8 vs.\ 103.2 mistakes) without me telling it which one was best.
+
+\medskip
+\noindent File order was messier. For RF and GB, retraining cut mistakes a lot (RF 165 to 121), but F1 went down. The frozen RF and GB flagged way too many students, over half of the GP students and almost 90\% of the MS ones, when only about a third are at risk. That was wrong a lot but caught more at risk students. LR got better at both after retraining.
+
+\medskip
+\noindent Always guessing ``not at risk'' makes about as few mistakes as the models but never catches anyone, which is why I also report F1.
+
+
+\section{Reflection}
+% placeholder answers, I'll rewrite these in my own words later
+
+\begin{enumerate}[(a)]
+\item \textbf{What was your favorite part of the project?}
+
+\medskip
+\noindent Online learning was my favorite. Weighted majority just multiplies a model's weight by .5 when it's wrong, but by the end RF had over 96\% of the weight in every random order without me telling it which model to pick. Retraining also gave each model 6 to 10 fewer mistakes in random order.
+
+\item \textbf{What was your least favorite part of the project?}
+
+\medskip
+\noindent My least favorite part was finding out some of my results were just luck. Feature selection looked like it helped RF on one 5-fold split, but the gain went away when I repeated it 3 times. My first stacking version was also worse than RF alone since it didn't flag enough students. I also ran into some dumber problems along the way, like python not being found in my terminal.
+
+\item \textbf{On what topic from the course did your perspective change the most from before to after the project? Did your opinion of the usefulness of this topic go up or down after working with it within the context of the project?}
+
+\medskip
+\noindent My perspective changed the most on decision trees and information gain, which I used to pick features. That helped LR the most (AUC .662 to .683). Picking the best features first didn't help RF at all since a tree already picks the best split every time, so my opinion of decision trees went up and my opinion of filtering features went down a bit.
+
+\item \textbf{If you had more time, which scope item (or item from phase 1) that you implemented would you wish to improve the implementation of further and how might you try to do this?}
+
+\medskip
+\noindent I would improve feature selection since it only partly worked. I'd try adding features one at a time and only keeping one if the cross validation score goes up. I'd also pick $k$ inside each training fold.
+
+\item \textbf{If you had more time, what new scope item/techniques would you like to try to apply and why?}
+
+\medskip
+\noindent I would try the RL resource allocation one. We already did value iteration, TD learning and Q-learning in homework 6, so building an MDP for which students get help seems like the next step. A Bayes net could also work since we did those in project 3.
+\end{enumerate}
+
+\begin{thebibliography}{9}
+
+\bibitem{aima}
+S.~Russell and P.~Norvig.
+\newblock \emph{Artificial Intelligence: A Modern Approach}, 4th edition.
+\newblock Pearson, 2020.
+\newblock Sections 19.8.3 (stacking) and 19.8.6 (online learning).
+
+\bibitem{cortez}
+P.~Cortez and A.~Silva.
+\newblock Using data mining to predict secondary school student performance.
+\newblock In \emph{Proceedings of the 5th Future Business Technology Conference (FUBUTEC 2008)}, pages 5--12, Porto, Portugal, 2008.
+
+\bibitem{uci}
+P.~Cortez.
+\newblock Student Performance [dataset].
+\newblock UCI Machine Learning Repository, 2008.
+\newblock \url{https://archive.ics.uci.edu/dataset/320/student+performance}
+
+\bibitem{sklearn}
+F.~Pedregosa et al.
+\newblock Scikit-learn: Machine learning in Python.
+\newblock \emph{Journal of Machine Learning Research}, 12:2825--2830, 2011.
+
+\end{thebibliography}
+
+\end{document}

@@ -133,14 +133,15 @@ def train_gb_pipeline(X_train=None, y_train=None):
 # -------------------------
 # Section C: Random Forest (From Scratch)
 # -------------------------
-def gini(y):
-    # gini impurity = 1 - sum over classes of p^2
-    # labels are only 0 or 1, so that's 1 - p0^2 - p1^2
+def entropy(y):
+    # B(q) = -(q log2 q + (1 - q) log2 (1 - q)), q = fraction of rows that are at risk (AIMA 19.3)
     if len(y) == 0:
         return 0.0
-    p1 = np.mean(y)
-    p0 = 1 - p1
-    return 1.0 - p0 ** 2 - p1 ** 2
+    q = np.mean(y)
+    # a pure node has no uncertainty (and log2(0) would blow up)
+    if q == 0 or q == 1:
+        return 0.0
+    return -(q * np.log2(q) + (1 - q) * np.log2(1 - q))
 
 
 def majority(y):
@@ -163,11 +164,12 @@ class DecisionTree:
         self.tree = None
 
     def best_split(self, X, y):
-        # try every (feature, threshold) and keep the one with the lowest weighted gini
+        # try every (feature, threshold) and keep the one with the highest information gain
         n, d = X.shape
+        before = entropy(y)
 
-        # a split has to beat the gini we already have, otherwise it's pointless
-        bestGini = gini(y)
+        # a split has to gain something, otherwise it's pointless
+        bestGain = 0.0
         bestFeature = None
         bestThreshold = None
         for j in range(d):
@@ -177,10 +179,12 @@ class DecisionTree:
                 t = (values[k] + values[k + 1]) / 2
                 left = y[X[:, j] <= t]
                 right = y[X[:, j] > t]
-                # weighted by how many rows end up on each side
-                g = (len(left) * gini(left) + len(right) * gini(right)) / n
-                if g < bestGini:
-                    bestGini = g
+                # remainder = entropy of each side, weighted by how many rows end up there
+                # gain = entropy before the split - remainder
+                remainder = (len(left) * entropy(left) + len(right) * entropy(right)) / n
+                gain = before - remainder
+                if gain > bestGain:
+                    bestGain = gain
                     bestFeature = j
                     bestThreshold = t
         return bestFeature, bestThreshold
